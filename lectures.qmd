@@ -77,7 +77,8 @@ Links become active as the materials for each week are posted.
 
 ### Week 13: Causal Inference with Flexible Regression
 
-*To be posted*
+- [Week 13 Github Repository](https://github.com/astrezhnev/ps818/tree/main/slides/week13/)
+- [Week 13 `.html` slides](https://www.antonstrezhnev.com/ps818/slides/week13/week13_causal_inference_flexible_regression.html)
 
 ### Week 14: Working with "Big" Datasets
 

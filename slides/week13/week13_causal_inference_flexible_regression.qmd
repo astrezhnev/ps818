@@ -1,0 +1,1109 @@
+---
+title: "Week 13: Causal Inference with Flexible Regression"
+subtitle: "PS 818 - Data Analysis with Statistical Models"
+author:
+  - name: "Anton Strezhnev"
+    affiliation: "University of Wisconsin-Madison"
+    email: strezhnev@wisc.edu
+date: "November 30, 2026"
+date-format: "MMMM D, YYYY"
+editor:
+  render-on-save: true
+format:
+  revealjs:
+    theme: [default, custom.scss]
+    slide-number: true
+    overview: true
+    navigation-mode: vertical
+    progress: false
+    controls: true
+    link-external-newwindow: true
+    footer: "PS 818 - University of Wisconsin-Madison"
+    html-math-method:
+      method: mathjax
+      url: https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js
+embed-resources: true
+bibliography: ../ps818.bib
+csl: ../ps818.csl
+link-citations: true
+
+---
+
+## Causal Inference with Flexible Regression {.title-slide}
+
+::: {style="display: none"}
+$$
+\DeclareMathOperator*{\argmin}{arg\,min}
+\DeclareMathOperator*{\argmax}{arg\,max}
+$$
+:::
+
+```{r, echo = F, message=F, warning=F}
+library(tidyverse)
+library(knitr)
+library(grf)        # random forests
+library(glmnet)     # lasso
+library(estimatr)
+library(causalsens) # LaLonde data
+library(patchwork)
+options(digits=3, knitr.kable.NA = "")
+knitr::opts_chunk$set(echo = T)
+uw_red <- "#c5050c"; uw_blue <- "#0479A8"
+```
+
+## Previously
+
+::: {.incremental}
+
+- **Weeks 10-12**: flexible regression
+  - Splines, ridge and the lasso
+  - Trees, random forests, boosting, BART
+  - Kernel methods and Gaussian processes
+
+- All of these are tools for estimating a **conditional expectation function** $\mathbb{E}[Y_i | X_i = x]$ without making strong functional form assumptions.
+  - Our goal was **prediction**
+
+:::
+
+## This week
+
+::: {.incremental}
+
+- Can we use these methods to estimate **nuisance functions** when estimating a **causal** quantity?
+  - ATE/ATT under **selection on observables**
+- **The problem**: "plugging in" a machine learning fit for $\hat{\mathbb{E}}[Y_i(1)) | X_i = x]$ gives estimators whose bias shrinks too slowly for valid confidence intervals.
+- Solution: Understanding the ATE estimator by way of its **influence function**
+  - We can find the first-order bias of a plug-in estimator.
+  - The **AIPW** estimator falls out of the influence function for $\mathbb{E}[Y_i(1)]$
+- **Neyman orthogonality, cross-fitting** and **double/debiased machine learning** [@chernozhukov2018dml]
+  - **Products** of the errors allow us to use worse than $\sqrt{n}$ nuisance estimators for $\sqrt{n}$-consistent estimates of treatment effects.
+- **Application**: LaLonde again!
+
+:::
+
+## Going forward
+
+::: {.incremental}
+
+- **Week 14** - Working with "Big" Datasets
+- **Poster session** - Friday, December 4
+
+:::
+
+## Targets and Nuisances {.title-slide}
+
+## Back to LaLonde
+
+::: {.incremental}
+
+- Previously, we estimated the effect of the NSW job training program on 1978 earnings using the PSID comparison group [@lalonde1986evaluating; @dehejia1999causal].
+  - Experimental benchmark for the **ATT**: about **\$1,794**.
+
+- What we found:
+
+  | Estimator | Estimate |
+  |:--|--:|
+  | Naive difference in means | $-\$15{,}205$ |
+  | Regression adjustment (OLS) | $\$752$ |
+  | IPTW with a logit propensity score | $\$1{,}759$, 95% CI includes zero |
+
+- Both adjustments relied on **parametric** models: linear in the covariates for the outcome, logit-linear for the treatment.
+  - We hinted at a **doubly-robust** estimator (AIPW), which combines the two.
+
+:::
+
+## Selection on observables
+
+::: {.incremental}
+
+- We observe $Z_i = (X_i, D_i, Y_i)$: covariates $X_i$, binary treatment $D_i$, outcome $Y_i$
+- **Conditional ignorability**: $\{Y_i(1), Y_i(0)\} {\perp \! \! \! \perp} D_i \mid X_i$. **Positivity**: $0 < \Pr(D_i = 1 \mid X_i) < 1$.
+- Two **nuisance functions**:
+
+  $$\pi(x) = \Pr(D_i = 1 \mid X_i = x) \qquad \mu_d(x) = \mathbb{E}[Y_i \mid X_i = x, D_i = d]$$
+
+- Identification of the mean potential outcome under treatment
+
+  $$\mathbb{E}[Y_i(1)] = \mathbb{E}\big[\mu_1(X_i)\big] = \mathbb{E}\left[\frac{D_iY_i}{\pi(X_i)}\right]$$
+
+- ...and of the ATT
+
+  $$\begin{aligned}\tau_{\text{ATT}} = \mathbb{E}[Y_i(1) - Y_i(0) \mid D_i = 1] &= \mathbb{E}[Y_i \mid D_i = 1] - \mathbb{E}\big[\mu_0(X_i) \mid D_i = 1\big] \\ &= \mathbb{E}[Y_i \mid D_i = 1] - \frac{1}{\Pr(D_i = 1)}\,\mathbb{E}\left[(1 - D_i)\frac{\pi(X_i)}{1 - \pi(X_i)}Y_i\right]\end{aligned}$$
+
+:::
+
+## Parameters as functionals
+
+::: {.incremental}
+
+- Each of these estimands is a **functional**: a map from a distribution $P$ to a single number, $\psi = \psi(P)$.
+  - Mean: $\psi(P) = \mathbb{E}_P[Y]$
+  - Mean potential outcome: $\psi(P) = \mathbb{E}_P\big[\mathbb{E}_P[Y \mid X, D = 1]\big]$
+  - Variance-weighted effect: $\psi(P) = \mathbb{E}_P[\text{Cov}_P(D, Y \mid X)]/\mathbb{E}_P[\text{Var}_P(D \mid X)]$
+
+- We want a **treatment effect** To get it we need to estimate **functions** ($\mu_d$, $\pi$) that we don't care about for their own sake.
+  - These are **nuisance** parameters that we need only fo radjustment.
+
+- With a handful of discrete covariates we could estimate the nuisances by stratification.
+  - With continuous covariates (age, education, 1974 and 1975 earnings, ...) we need a **model**.
+  - With parametric models, everything's fine, but can we incorporate the flexible models from the last few weeks?
+
+:::
+
+## The plug-in principle
+
+::: {.incremental}
+
+-  Apply the **same functional** $\psi(P)$ to the **empirical distribution** $\hat{P}_n$, which puts mass $\frac{1}{n}$ on each observation
+
+  $$\hat{\psi} = \psi(\hat{P}_n)$$
+
+  - Every expectation becomes a sample mean: $\mathbb{E}[Y_i] \rightarrow \bar{Y}_n$, $\text{Var}(Y_i) \rightarrow \frac{1}{n}\sum_i (Y_i - \bar{Y}_n)^2$.
+- When does it work? $\hat{P}_n \to P$, so
+  - **Consistency** if $\psi$ is **continuous**: small changes in $P$ cause small changes in $\psi(P)$.
+  - **Asymptotic normality** if $\psi$ is, in a particular sense, **differentiable** in $P$.
+  - This derivative is the **influence function**.
+
+:::
+
+## Plugging in a regression {.smaller}
+
+::: {.incremental}
+
+- $\psi = \mathbb{E}[\mu_1(X_i)]$ has a **conditional mean** 
+- We estimate $\mu_1$ with a model (OLS, a forest, KRLS), and use $\hat{P}_n$ for the distribution of $X_i$
+
+  $$\hat{\psi}_{\text{plug-in}} = \frac{1}{n}\sum_{i=1}^n \hat{\mu}_1(X_i)$$
+
+  - This is **regression imputation**. With a parametric model, it's the MLE of $\psi$.
+- Modelling gets us **stability** at the cost of **bias**. The error, holding the model fixed is:
+
+  $$\hat{\psi}_{\text{plug-in}} - \psi = \underbrace{\frac{1}{n}\sum_{i=1}^n \Big(\mu_1(X_i) - \psi\Big)}_{\text{mean-zero, } O_p(n^{-1/2})} + \underbrace{\frac{1}{n}\sum_{i=1}^n \Big(\hat{\mu}_1(X_i) - \mu_1(X_i)\Big)}_{\approx\ \mathbb{E}[\hat{\mu}_1(X) - \mu_1(X)]}$$
+
+:::
+
+## Why is that a problem?
+
+::: {.incremental}
+
+- The second term is the **average bias** of the regression fit. Averaging over $X$ cancels out *noise* in $\hat{\mu}_1$, but not *bias*.
+
+- Flexible learners are **biased by design**.
+  - Cross-validation picks tuning parameters to balance squared bias against variance **for predicting $Y$**
+  - At that optimum, the bias in $\hat{\mu}_1$ shrinks at the same slow rate as the overall error, typically much slower than $1/\sqrt{n}$.
+
+- The noise in $\hat{\psi}$ shrinks at $1/\sqrt{n}$, so
+
+  $$\frac{\text{bias}}{\text{standard error}} \propto \frac{n^{-r}}{n^{-1/2}} = n^{1/2 - r} \to \infty \quad \text{if } r < 1/2$$
+
+- A plug-in estimator built on a nonparametric regression can be **consistent** and still give confidence intervals that **get worse** as $n$ grows.
+
+:::
+
+## Bias and coverage
+
+- If $\hat{\psi} \overset{a}{\sim} \mathcal{N}(\psi + b, \text{SE}^2)$, what happens to coverage?
+
+```{r}
+coverage <- function(ratio) pnorm(1.96 - ratio) - pnorm(-1.96 - ratio)
+round(coverage(c(0, 0.5, 1, 2, 3)), 2)
+```
+
+```{r, echo=F, fig.align="center", fig.width=9, fig.height=3.3}
+tibble(ratio = seq(0, 4, by = .01)) %>% mutate(cov = coverage(ratio)) %>%
+  ggplot(aes(x = ratio, y = cov)) + geom_line(linewidth = 1.5, colour = uw_red) +
+  geom_hline(yintercept = .95, lty = 2) + theme_minimal(base_size = 16) +
+  labs(x = "|Bias| / standard error", y = "Coverage of a 95% CI")
+```
+
+- Once the bias is as large as the SE, "95%" intervals cover about 83% of the time. At twice the SE, about half the time.
+
+## Influence Functions {.title-slide}
+
+## Influence of the sample mean
+
+::: {.incremental}
+
+- The sample mean $\hat{\psi} = \bar{Y}$ estimates $\psi = \mathbb{E}[Y_i]$. Its error is **exactly** an average
+
+  $$\bar{Y} - \psi = \frac{1}{n}\sum_{i=1}^n (Y_i - \psi)$$
+
+- Each observation contributes $\varphi(Y_i) = Y_i - \psi$ to the error: its **influence**.
+  - $\mathbb{E}[\varphi(Y_i)] = 0$, so the CLT gives $\sqrt{n}(\bar{Y} - \psi) \to \mathcal{N}\big(0, \mathbb{E}[\varphi(Y_i)^2]\big)$.
+
+- Many estimators behave this way **approximately**. An estimator is **asymptotically linear** with influence function $\varphi$ if
+
+  $$\hat{\psi} - \psi = \frac{1}{n}\sum_{i=1}^n \varphi(Z_i) + o_p(n^{-1/2}), \qquad \mathbb{E}[\varphi(Z_i)] = 0$$
+
+- Then $\sqrt{n}(\hat{\psi} - \psi) \to \mathcal{N}(0, \text{Var}[\varphi(Z_i)])$, and $\widehat{\text{SE}} = \sqrt{\widehat{\text{Var}}[\varphi(Z_i)]/n}$.
+
+:::
+
+## You've already seen influence functions
+
+::: {.incremental}
+
+- **MLE**: a first-order Taylor expansion of the score around $\theta_0$ gives
+
+  $$\hat{\theta} - \theta_0 \approx \mathcal{I}(\theta_0)^{-1}\frac{1}{n}\sum_{i=1}^n s_i(\theta_0) \quad \Longrightarrow \quad \varphi(Z_i) = \mathcal{I}(\theta_0)^{-1}s_i(\theta_0)$$
+
+- **OLS**: $\hat{\beta} - \beta \approx \mathbb{E}[X_iX_i^{\prime}]^{-1}\frac{1}{n}\sum_i X_i\epsilon_i$, so $\varphi(Z_i) = \mathbb{E}[X_iX_i^{\prime}]^{-1}X_i\epsilon_i$.
+  - $\text{Var}[\varphi(Z_i)] = \mathbb{E}[X_iX_i^{\prime}]^{-1}\,\mathbb{E}[\epsilon_i^2X_iX_i^{\prime}]\,\mathbb{E}[X_iX_i^{\prime}]^{-1}$: the **sandwich**.
+
+- **Delta method**: for $g(\hat{\theta})$, $\varphi_{g}(Z_i) = g^{\prime}(\theta_0)\varphi_{\theta}(Z_i)$
+  - The influence function of a transformation follows the **chain rule**.
+
+:::
+
+## Influence function of a parameter
+
+::: {.incremental}
+
+- Now how do we think about the influence function of a **parameter** $\psi(P)$ [@fisher2021influence; @kennedy2024review].
+- How much does $\psi$ change if we put a tiny bit of extra probability on one point $z = (x, d, y)$?
+  - Mix $P$ with a point mass $\delta_z$: $P_\epsilon = (1-\epsilon)P + \epsilon\,\delta_z$
+
+  $$\varphi(z; P) = \frac{\partial}{\partial\epsilon}\,\psi\big((1-\epsilon)P + \epsilon\,\delta_z\big)\bigg|_{\epsilon = 0}$$
+
+- This is a directional (**Gateaux**) derivative in the space of distributions.
+- **Example**: the mean $\psi = \mathbb{E}[Y]$. $\psi(P_\epsilon) = (1-\epsilon)\,\psi + \epsilon\, y$, so
+
+  $$\varphi(z; P) = y - \psi$$
+
+  - The same influence function as $\bar{Y}$. The plug-in estimator of a mean, $\psi(\hat{P}_n)$, *is* $\bar{Y}$.
+
+:::
+
+## Influence functions as derivatives
+
+::: {.incremental}
+
+- @kennedy2024review: pretend $X$ is **discrete**, then treat $\text{IF}(\cdot)$ like an ordinary derivative.
+  - Product rule: $\text{IF}(\psi_1\psi_2) = \text{IF}(\psi_1)\,\psi_2 + \psi_1\,\text{IF}(\psi_2)$
+  - Quotient rule: $\text{IF}(\psi_1/\psi_2) = \text{IF}(\psi_1)/\psi_2 - \psi_1\,\text{IF}(\psi_2)/\psi_2^2$
+  - Chain rule: $\text{IF}(f(\psi)) = f^{\prime}(\psi)\,\text{IF}(\psi)$
+
+- One building block: the influence function of **any mean** $\mathbb{E}[f(Z)]$ is $f(Z) - \mathbb{E}[f(Z)]$. So
+
+  $$\text{IF}\big(p(x)\big) = \mathbf{1}(X = x) - p(x), \qquad \text{IF}\big(\mathbb{E}[Y \cdot \mathbf{1}(X = x)]\big) = Y \cdot \mathbf{1}(X = x) - \mathbb{E}[Y \cdot \mathbf{1}(X = x)]$$
+
+  - where $p(x) = \Pr(X = x)$.
+- The answers generally hold for continuous $X$ too; you can verify them in the general case afterwards.
+
+:::
+
+## Building block: a conditional mean
+
+::: {.incremental}
+
+- With discrete $X$, $\mu(x) = \mathbb{E}[Y \mid X = x] = \mathbb{E}[Y \cdot \mathbf{1}(X = x)]/p(x)$. Quotient rule:
+
+  $$\text{IF}\big(\mu(x)\big) = \frac{Y \cdot \mathbf{1}(X = x) - \mu(x) \cdot p(x)}{p(x)} - \frac{\mu(x) \cdot \big(\mathbf{1}(X = x) - p(x)\big)}{p(x)}$$
+
+- The $\mu(x) \cdot p(x)$ terms cancel
+
+  $$\text{IF}\big(\mu(x)\big) = \frac{\mathbf{1}(X = x)}{p(x)}\Big(Y - \mu(x)\Big)$$
+
+- Conditioning on the event $\{X = x, D = 1\}$, which has probability $p(x)\pi(x)$, instead:
+
+  $$\text{IF}\big(\mu_1(x)\big) = \frac{\mathbf{1}(X = x, D = 1)}{p(x)\pi(x)}\Big(Y - \mu_1(x)\Big)$$
+
+:::
+
+## The influence function of $\mathbb{E}[\mu_1(X)]$
+
+::: {.incremental}
+
+- Write $\psi = \mathbb{E}[\mu_1(X)] = \sum_x \mu_1(x)\,p(x)$ and apply the product rule
+
+  $$\text{IF}(\psi) = \sum_x \Big[\text{IF}\big(\mu_1(x)\big)\,p(x) + \mu_1(x)\,\text{IF}\big(p(x)\big)\Big]$$
+
+- Plug in the building blocks
+
+  $$= \sum_x \left[\frac{\mathbf{1}(X = x, D = 1)}{p(x)\pi(x)}\big(Y - \mu_1(x)\big) \cdot p(x) + \mu_1(x) \cdot \big(\mathbf{1}(X = x) - p(x)\big)\right]$$
+
+- $\sum_x \mu_1(x)p(x) = \psi$
+
+  $$\varphi(Z; P) = \frac{D}{\pi(X)}\Big(Y - \mu_1(X)\Big) + \mu_1(X) - \psi$$
+
+- An **inverse-propensity-weighted residual** plus the **centered regression prediction**.
+
+:::
+
+## A Taylor expansion for distributions
+
+::: {.incremental}
+
+- Ordinary Taylor expansion: approximate $f$ near a guess $\tilde{x}$ by its tangent line
+
+  $$f(x_0) = f(\tilde{x}) + f^{\prime}(\tilde{x})(x_0 - \tilde{x}) + \underbrace{O\big((x_0 - \tilde{x})^2\big)}_{\text{second order}}$$
+
+- The **von Mises expansion** does the same for a functional, with $\varphi$ playing the role of $f^{\prime}$ [@kennedy2024review]
+
+  $$\psi(\tilde{P}) - \psi(P) = \underbrace{-\mathbb{E}_P\big[\varphi(Z; \tilde{P})\big]}_{\text{first order}} + \underbrace{R_2(\tilde{P}, P)}_{\text{second order}}$$
+
+  - $\tilde{P}$ is our guess (e.g. the forest fits), $P$ the truth.
+  - The plug-in's error is a first-order term, which we can estimate, plus a second-order **remainder** $R_2$.
+
+:::
+
+## AIPW
+
+::: {.incremental}
+
+- Take $\tilde{P} = \hat{P}$, our nuisance estimates. The plug-in is off by about $-\mathbb{E}_P[\varphi(Z; \hat{P})]$, so **correct** it by adding the sample average of the estimated influence function
+
+  $$\hat{\psi}_{\text{os}} = \psi(\hat{P}) + \frac{1}{n}\sum_{i=1}^n \varphi(Z_i; \hat{P}) = \frac{1}{n}\sum_{i=1}^n\left\{\hat{\mu}_1(X_i) + \frac{D_i\big(Y_i - \hat{\mu}_1(X_i)\big)}{\hat{\pi}(X_i)}\right\}$$
+
+  - The $-\psi(\hat{P})$ inside $\varphi$ cancels the first $\psi(\hat{P})$.
+
+- This is the **one-step** estimator - same as the **augmented IPW** estimator from causal inference [@robins1994estimation; @glynn2010introduction].
+  - Regression imputation combined with an IPW average of the imputation model's residuals.
+
+- The influence function gives us an estimator for its variance: $\widehat{\text{SE}} = \sqrt{\frac{1}{n}\,\widehat{\text{Var}}\big[\varphi(Z_i; \hat{P})\big]}$, no need for bootstrapping!
+
+:::
+
+## The influence function gives an estimating equation
+
+::: {.incremental}
+
+- An influence function has **mean zero** at the truth. For $\psi = \mathbb{E}[\mu_1(X)]$:
+
+  $$\mathbb{E}\left[\mu_1(X) + \frac{D\big(Y - \mu_1(X)\big)}{\pi(X)} - \psi\right] = 0$$
+
+- That is an **estimating equation**: a moment condition that identifies $\psi$.
+  - Same idea as OLS's normal equations, or the MLE setting the average score to $0$.
+- Its sample version, with the nuisances estimated, gives exactly the one-step / AIPW estimator:
+
+  $$\frac{1}{n}\sum_{i=1}^n\left\{\hat{\mu}_1(X_i) + \frac{D_i\big(Y_i - \hat{\mu}_1(X_i)\big)}{\hat{\pi}(X_i)} - \hat{\psi}\right\} = 0 \quad \Longleftrightarrow \quad \hat{\psi} = \hat{\psi}_{\text{os}}$$
+
+:::
+
+## The ATE and the ATT
+
+::: {.incremental}
+
+- The same rules give the influence functions for the other estimands [@hahn1998role].
+- **ATE**: the difference of the two mean potential outcomes
+
+  $$\varphi_{\text{ATE}} = \frac{D(Y - \mu_1(X))}{\pi(X)} - \frac{(1-D)(Y - \mu_0(X))}{1 - \pi(X)} + \mu_1(X) - \mu_0(X) - \tau_{\text{ATE}}$$
+
+- **ATT**: with $p = \Pr(D = 1)$ and the **odds** of treatment $\pi(X)/(1 - \pi(X))$ 
+
+  $$\varphi_{\text{ATT}} = \frac{1}{p}\left[D\big(Y - \mu_0(X)\big) - (1 - D)\frac{\pi(X)}{1-\pi(X)}\big(Y - \mu_0(X)\big) - D\,\tau_{\text{ATT}}\right]$$
+
+- As with AIPW, use the influence function as an estimating equation:
+  $$\hat{\tau}_{\text{ATT}} = \frac{1}{n_1}\left[\sum_{i: D_i = 1}\big(Y_i - \hat{\mu}_0(X_i)\big) - \sum_{i: D_i = 0}\frac{\hat{\pi}(X_i)}{1 - \hat{\pi}(X_i)}\big(Y_i - \hat{\mu}_0(X_i)\big)\right]$$
+
+  - Regression imputation for the treated, minus the odds-weighted control **residuals**.
+
+:::
+
+## Rates {.title-slide}
+
+## Decomposing the error
+
+::: {.incremental}
+
+- The one-step estimator is $\hat{\psi} = \psi(\hat{P}) + \frac{1}{n}\sum_i \hat{\varphi}(Z_i)$, writing $\hat{\varphi} = \varphi(\cdot\,; \hat{P})$ and $\varphi = \varphi(\cdot\,; P)$. Using the von Mises expansion, the error splits into three components [@kennedy2024review]
+
+  $$\hat{\psi} - \psi = S^* + T_1 + T_2$$
+
+  - $S^* = \frac{1}{n}\sum_i \varphi(Z_i)$: a **sample average** of the true, mean-zero influence function, so the CLT applies
+  - $T_1 = \frac{1}{n}\sum_i \big[\hat{\varphi}(Z_i) - \varphi(Z_i)\big] - \mathbb{E}_P\big[\hat{\varphi}(Z) - \varphi(Z)\big]$: the **overfitting term**
+  - $T_2 = R_2(\hat{P}, P)$: the **remainder**
+
+- If $T_1$ and $T_2$ are both $o_p(n^{-1/2})$, then
+
+  $$\sqrt{n}(\hat{\psi} - \psi) \to \mathcal{N}\big(0, \text{Var}[\varphi(Z)]\big)$$
+
+  - The nuisance estimation **doesn't matter** asymptotically: we get the same distribution as if we knew $\mu_1$ and $\pi$.
+
+:::
+
+## What is a "rate"?
+
+::: {.incremental}
+
+- Recall $O_p$ notation: $\|\hat{\mu} - \mu\| = O_p(n^{-r})$ means the error shrinks at least as fast as $n^{-r}$.
+  - Here $\|f\| = \sqrt{\mathbb{E}[f(X)^2]}$: the root mean squared error over the covariate distribution.
+- A rate is always relative to a **class** of functions we assume $\mu$ belongs to (smooth, sparse, parametric, ...).
+- The **minimax** rate is the best **worst-case** error over that class:
+
+  $$\inf_{\hat{\mu}}\ \sup_{\mu \in \mathcal{F}}\ \mathbb{E}\,\|\hat{\mu} - \mu\|$$
+
+- We usually **don't know** which class $\mu$ and $\pi$ are in. The theory we'll develop is about what we need to assume.
+
+:::
+
+## Parametric vs. nonparametric rates
+
+::: {.incremental}
+
+- **Parametric rate**, $n^{-1/2}$: if the model is correct, $\hat{\mu}$'s error shrinks as fast as a sample mean's.
+- **Nonparametric rates** are slower. Without a functional form, $\hat{\mu}(x)$ can only learn from points near $x$. With many covariates, few points are near anything.
+- **Smoothness vs. dimension**: with $d$ covariates and a function that has $s$ smooth derivatives, the best worst-case rate is $n^{-s/(2s + d)}$ [@stone1982optimal].
+- **Sparsity**: if only $k$ of the $d$ covariates matter, the lasso gets about $\sqrt{k \log d}\cdot n^{-1/2}$ - close to parametric! [@bickel2009simultaneous].
+
+:::
+
+## The remainder is a product
+
+::: {.incremental}
+
+- For AIPW, $T_2$ from the von Mises expansion (applying iterated expectations):
+
+  $$T_2 = R_2(\hat{P}, P) = \mathbb{E}\left[\frac{(\pi - \hat{\pi})(\mu_1 - \hat{\mu}_1)}{\hat{\pi}}\right]$$
+
+  - Zero if *either* $\hat{\pi} = \pi$ *or* $\hat{\mu}_1 = \mu_1$:
+
+- With positivity $\hat{\pi}(x) \ge \epsilon > 0$ and the Cauchy-Schwarz inequality
+
+ $$ |T_2| \le \frac{1}{\epsilon}\,\|\hat{\pi} - \pi\|\,\|\hat{\mu}_1 - \mu_1\|$$
+
+- So $T_2 = o_p(n^{-1/2})$ if the **product** of the two nuisance error rates is faster than $n^{-1/2}$.
+  - e.g. $\|\hat{\pi} - \pi\| = o_p(n^{-1/4})$ and $\|\hat{\mu}_1 - \mu_1\| = o_p(n^{-1/4})$
+
+- The simple plug-in estimator needs $\|\hat{\mu}_1 - \mu_1\| = o_p(n^{-1/2})$.
+
+:::
+
+## Two slow errors make one fast error
+
+```{r, echo=F, fig.align="center", fig.width=10, fig.height=5}
+tibble(n = 10^seq(2, 6, by = .05)) %>%
+  mutate(`Standard error: n^(-1/2)` = n^(-1/2), `One nuisance: n^(-1/4)` = n^(-1/4),
+         `Product of two: n^(-1/4) x n^(-1/4)` = n^(-1/2), `Product of two: n^(-0.3) x n^(-0.3)` = n^(-0.6)) %>%
+  pivot_longer(-n) %>% mutate(name = fct_inorder(name)) %>%
+  ggplot(aes(x = n, y = value, colour = name, linetype = name)) + geom_line(linewidth = 1.3) +
+  scale_x_log10(labels = scales::comma) + scale_y_log10() +
+  scale_colour_manual(NULL, values = c("black", uw_red, uw_blue, "darkgreen")) +
+  scale_linetype_manual(NULL, values = c(1, 1, 2, 1)) +
+  theme_minimal(base_size = 16) + theme(legend.position = "right") + labs(x = "n (log scale)", y = "Error (log scale)")
+```
+
+## Weak double robustness
+
+::: {.incremental}
+
+- There are two notions of "double robustness" thrown around in stats [@wager2026causal] 
+- From causal inference: AIPW is **consistent** if **either** $\hat{\mu}_1$ **or** $\hat{\pi}$ is consistent.
+
+  $$\begin{aligned}\hat{\psi}_{\text{AIPW}} &= \underbrace{\frac{1}{n}\sum_i \hat{\mu}_1(X_i)}_{\text{regression}} + \underbrace{\frac{1}{n}\sum_i \frac{D_i}{\hat{\pi}(X_i)}\big(Y_i - \hat{\mu}_1(X_i)\big)}_{\approx \text{ mean zero if } \hat{\mu}_1 \approx \mu_1} \\ &= \underbrace{\frac{1}{n}\sum_i \frac{D_i Y_i}{\hat{\pi}(X_i)}}_{\text{IPW}} + \underbrace{\frac{1}{n}\sum_i \hat{\mu}_1(X_i)\Big(1 - \frac{D_i}{\hat{\pi}(X_i)}\Big)}_{\approx \text{ mean zero if } \hat{\pi} \approx \pi}\end{aligned}$$
+
+- @wager2026causal calls this **weak** double robustness 
+  - It only promises **consistency**, not rates or valid confidence intervals.
+  - With flexible models, regression and IPW are each consistent already.
+  - And if **both** models are wrong, nothing is guaranteed: @kang2007demystifying show that two misspecified parametric models can make AIPW *worse* than either alone.
+
+:::
+
+## Strong double robustness
+
+::: {.incremental}
+
+- The version used in modern machine learning is about **rates** of convergence. Suppose
+
+  $$\|\hat{\mu}_1 - \mu_1\| = O_p(n^{-\alpha_\mu}), \qquad \|\hat{\pi} - \pi\| = O_p(n^{-\alpha_\pi})$$
+
+- The bias of each estimator is then of order
+
+  | Regression | IPW | AIPW |
+  |:--:|:--:|:--:|
+  | $n^{-\alpha_\mu}$ | $n^{-\alpha_\pi}$ | $n^{-(\alpha_\mu + \alpha_\pi)}$ |
+
+- If $\alpha_\mu + \alpha_\pi \ge 1/2$, AIPW's bias is negligible next to its $n^{-1/2}$ standard error, and it is asymptotically normal with the **efficient** variance.
+  - e.g. $\alpha_\mu = \alpha_\pi = 1/4$: both nuisances are slower than parametric.
+
+:::
+
+## Efficiency
+
+::: {.incremental}
+
+- Can any estimator beat $\text{Var}[\varphi]/n$?
+  - For **parametric** models, we've already shown that the **Cramér-Rao bound** says no.
+- For nonparametric models, we'll look at **one-parameter** submodels of the big model: paths $P_t$ that pass through the truth at $t = 0$, with score $s(Z) = \frac{\partial}{\partial t}\log p_t(Z)\big|_{t = 0}$ [@kennedy2024review].
+- Each submodel is a parametric model, so Cramér-Rao (with the delta method for $\psi(P_t)$) gives a lower bound there:
+
+  $$\text{Var}(\hat{\psi}) \ \ge\ \frac{1}{n}\,\frac{\Big(\frac{d}{dt}\psi(P_t)\big|_{t = 0}\Big)^2}{\mathbb{E}\big[s(Z)^2\big]}$$
+
+- An estimator that works without assumptions must also work on each submodel, so its variance is **at least as large as every submodel's bound**, including the largest one.
+
+:::
+
+## The efficiency bound
+
+::: {.incremental}
+
+- $\varphi(z; P)$ is the derivative of $\psi$ when we move from the truth $P$ towards some point mass at $z$. The same function, evaluated at the truth, gives the derivative along **any** path through $P$, once we know the path's score $s$:
+
+  $$\frac{d}{dt}\psi(P_t)\Big|_{t = 0} = \mathbb{E}_P\big[\varphi(Z; P)\, s(Z)\big]$$
+
+
+- So each submodel's bound is, by the Cauchy-Schwarz inequality
+
+  $$\frac{\mathbb{E}\big[\varphi(Z)\, s(Z)\big]^2}{\mathbb{E}\big[s(Z)^2\big]} \ \le\ \mathbb{E}\big[\varphi(Z)^2\big] = \text{Var}\big[\varphi(Z)\big]$$
+
+- Equality holds for the **hardest** submodel, the one whose score is $s = \varphi$. So the largest bound is $\text{Var}[\varphi]/n$: the **nonparametric efficiency bound**.
+- AIPW's variance is exactly $\text{Var}[\varphi]/n$, so it attains the bound. No estimator that makes no assumptions on $\mu$ and $\pi$ does better.
+
+:::
+
+## The overfitting term
+
+::: {.incremental}
+
+- What about $T_1 = \frac{1}{n}\sum_i \big[\hat{\varphi}(Z_i) - \varphi(Z_i)\big] - \mathbb{E}_P\big[\hat{\varphi}(Z) - \varphi(Z)\big]$?
+- **Suppose $\hat{P}$ was fit on a separate, independent sample.** Then conditional on that sample, $\hat{\varphi} - \varphi$ is a fixed function, and $T_1$ is an average of $n$ i.i.d. terms with
+
+  $$\mathbb{E}[T_1 \mid \hat{P}] = 0, \qquad \text{Var}(T_1 \mid \hat{P}) \le \frac{\|\hat{\varphi} - \varphi\|^2}{n}$$
+
+So $T_1 = o_p(n^{-1/2})$ as long as $\hat{\varphi}$ is **consistent**, at any rate.
+
+- What if we use the **same** data to fit $\hat{P}$ and to average $\hat{\varphi}$?
+  - Then $\hat{\varphi}(Z_i)$ depends on $Z_i$ itself, and this argument breaks.
+
+:::
+
+## Overfitting
+
+::: {.incremental}
+
+- The correction term averages $D_i\big(Y_i - \hat{\mu}_1(X_i)\big)/\hat{\pi}(X_i)$.
+  - If $\hat{\mu}_1$ was fit to $Y_i$, its residual for unit $i$ is **too small**.
+  - Similarly, an overfit propensity model pushes $\hat{\pi}(X_i)$ toward $D_i$.
+
+- Traditionally, restrict how **complex** $\hat{P}$ can be ("Donsker" conditions).
+  - Fine for parametric models and smooth function classes.
+  - Not fine for modern machine learning methods [@chernozhukov2018dml].
+
+- The ML fix is simple: never evaluate $\hat{\varphi}$ on observations used to fit it.
+
+:::
+
+## Cross-fitting
+
+::: {.incremental}
+
+1. Randomly split the $n$ observations into $K$ folds (e.g. $K = 5$).
+2. For each fold $k$: fit $\hat{\mu}_1^{(-k)}$ and $\hat{\pi}^{(-k)}$ on the **other** $K - 1$ folds.
+3. For each $i$ in fold $k$, compute $\hat{\varphi}(Z_i)$ using $\hat{\mu}_1^{(-k)}$ and $\hat{\pi}^{(-k)}$.
+4. Average over everyone: $\hat{\psi} = \frac{1}{n}\sum_i\left\{\hat{\mu}_1^{(-k(i))}(X_i) + \frac{D_i(Y_i - \hat{\mu}_1^{(-k(i))}(X_i))}{\hat{\pi}^{(-k(i))}(X_i)}\right\}$
+5. $\widehat{\text{SE}} = \sqrt{\widehat{\text{Var}}[\hat{\varphi}(Z_i)]/n}$.
+
+- Like cross-validation, but for **estimation**.
+- Every observation is used to fit nuisances (for the other folds) and to evaluate the correction (for its own fold), so **no efficiency is lost**.
+
+:::
+
+## Summary of concepts
+
+::: {.incremental}
+
+- **Orthogonality** (the influence function correction) handles the remainder $T_2$.
+  - It turns the first-order nuisance bias into a **product** of errors.
+  - So nuisance estimators converging at, e.g., $n^{-1/4}$ are enough for a $\sqrt{n}$-consistent, asymptotically normal, efficient $\hat{\psi}$.
+
+- **Cross-fitting** handles $T_1$.
+  - It makes **consistency** of the nuisances enough, with no restrictions on how complex the learners are.
+
+- **Honest trees** aren't related to either of these - they're about inference on the forest's own predictions (e.g. for causal forests for effect **heterogeneity**). 
+
+
+:::
+
+## Neyman Orthogonality and Double ML {.title-slide}
+
+## Neyman orthogonality
+
+::: {.incremental}
+
+- @chernozhukov2018dml use the language of **Neyman orthogonal** scores: estimating equations that are insensitive to small errors in the nuisances.
+- @kennedy2024review: this is the same property as our influence functions. The influence function's estimating equation is orthogonal because its remainder $R_2$ is **second order**.
+  - Plug-in: error $\mathbb{E}[\hat{\mu}_1(X) - \mu_1(X)]$, **first order** in the nuisance error. Not orthogonal.
+  - AIPW: error $R_2$, a **product** of nuisance errors.
+- So "orthogonal score" is another name for the (efficient) influence function [@kennedy2024review, Remark 4].
+
+:::
+
+## Another target: the variance-weighted effect
+
+::: {.incremental}
+
+- @kennedy2024review: weight each $\tau(X)$ by the conditional variance of treatment, $\pi(X)(1 - \pi(X))$
+
+  $$\psi = \frac{\mathbb{E}\big[\pi(X)(1 - \pi(X))\,\tau(X)\big]}{\mathbb{E}\big[\pi(X)(1 - \pi(X))\big]} = \frac{\mathbb{E}\big[\text{Cov}(D, Y \mid X)\big]}{\mathbb{E}\big[\text{Var}(D \mid X)\big]}$$
+
+  - This is what OLS with additive controls estimates under heterogeneous effects [@aronow2016does].
+- Its influence-function estimator residualizes **both** $Y$ and $D$ on $X$, with $\ell(X) = \mathbb{E}[Y \mid X]$
+
+  $$\hat{\psi} = \frac{\sum_i \big(Y_i - \hat{\ell}(X_i)\big)\big(D_i - \hat{\pi}(X_i)\big)}{\sum_i \big(D_i - \hat{\pi}(X_i)\big)^2}$$
+
+  - **Frisch-Waugh-Lovell** with machine learning in place of the auxiliary regressions. 
+- Units whose treatment is hardest to predict get the most weight. Not the ATE, and not the ATT.
+
+:::
+
+## The general recipe
+
+::: {.incremental}
+
+- **Cross-fit one-step estimation** [@kennedy2024review, Section 4.2], which @chernozhukov2018dml call **double/debiased machine learning**:
+  1. Derive the influence function of the target.
+  2. Split the data into $K$ folds.
+  3. Fit the nuisances with any non-/semi-parametric model on the other $K - 1$ folds.
+  4. Evaluate each unit's influence function $\hat{\varphi}(Z_i)$ using the nuisances fit **without** it, and solve $\frac{1}{n}\sum_i \hat{\varphi}(Z_i) = 0$ for $\hat{\psi}$.
+     - For AIPW, this is the same as the one-step estimate: the plug-in plus the average of $\hat{\varphi}$.
+  5. Standard errors from the empirical variance of $\hat{\varphi}$.
+
+:::
+
+## Simulation {.title-slide}
+
+## A simulation where we know the truth
+
+::: {.incremental}
+
+- @kang2007demystifying designed a famously hard problem for doubly-robust estimators.
+  - Latent $Z_i \sim \mathcal{N}(0, I_4)$. Outcome $Y_i(1) = 210 + 27.4 Z_{i1} + 13.7(Z_{i2} + Z_{i3} + Z_{i4}) + \epsilon_i$, $\ \epsilon_i \sim \mathcal{N}(0, 1)$.
+  - Treatment (originally: whether $Y$ is observed): $\text{logit}\,\pi = -Z_{i1} + 0.5Z_{i2} - 0.25Z_{i3} - 0.1Z_{i4}$.
+  - The target is $\psi = \mathbb{E}[Y_i(1)] = 210$. The treated have lower $Z_1$, so $\mathbb{E}[Y_i \mid D_i = 1] \approx 200$.
+
+- The catch: we observe only nonlinear transformations of $Z$
+
+  $$X_1 = e^{Z_1/2}, \quad X_2 = \frac{Z_2}{1 + e^{Z_1}} + 10, \quad X_3 = \left(\frac{Z_1Z_3}{25} + 0.6\right)^3, \quad X_4 = (Z_2 + Z_4 + 20)^2$$
+
+  - Conditioning on $X$ is the same as conditioning on $Z$, so ignorability holds. But both nuisances are nonlinear functions of $X$.
+  - Linear regression and logit in $X$ are **both misspecified**.
+
+:::
+
+## The design
+
+- Generating one dataset:
+
+```{r, code=readLines("sim_functions.R")[1:12], eval=F}
+```
+
+- Each replication fits the nuisances with `grf` regression forests (500 trees, default honest trees) and with OLS/logit in $X$. Propensity scores are trimmed to $[0.01, 0.99]$.
+- $n \in \{250, 500, 1000, 2000, 4000\}$, 500 replications each.
+
+## The estimators
+
+- The AIPW estimator and its influence-function SE, and the two forests:
+
+```{r, code=readLines("sim_functions.R")[14:29], eval=F}
+```
+
+## Cross-fitting
+
+- The same routine works for any learner `fit(X, D, Y, train, test)`:
+
+```{r, code=readLines("sim_functions.R")[31:40], eval=F}
+```
+
+## One replication
+
+```{r, code=readLines("sim_functions.R")[42:53], eval=F}
+```
+
+## One replication
+
+```{r, code=readLines("sim_functions.R")[54:67], eval=F}
+```
+
+```{r}
+sims <- readRDS("data/ks_sim.rds") # Rscript run_sim.R (about 30 minutes on 8 cores)
+```
+
+```{r, echo=F}
+est_labels <- c(ols_plugin = "Plug-in, OLS", param_aipw = "AIPW, OLS + logit", rf_plugin = "Plug-in, forest",
+                rf_ipw = "IPW, forest", rf_aipw_adaptive = "AIPW, forest, in-sample (adaptive trees)",
+                rf_aipw_honest = "AIPW, forest, in-sample (honest trees)", rf_aipw_crossfit = "AIPW, forest, cross-fit")
+sims <- sims %>% mutate(estimator = factor(est_labels[estimator], levels = est_labels))
+sim_sum <- sims %>% group_by(estimator, n) %>%
+  summarize(bias = mean(est) - 210, sd = sd(est), bias_over_sd = bias / sd,
+            oracle_coverage = mean(abs(est - 210) < 1.96 * sd), coverage = mean(abs(est - 210) < 1.96 * se),
+            .groups = "drop")
+```
+
+## Sampling distributions
+
+```{r, echo=F, fig.align="center", fig.width=11, fig.height=5.6}
+sims %>% filter(n %in% c(500, 4000)) %>%
+  ggplot(aes(x = est, y = fct_rev(estimator))) +
+  geom_violin(fill = uw_blue, alpha = .4, scale = "width") + geom_vline(xintercept = 210, lty = 2, colour = uw_red, linewidth = 1) +
+  facet_wrap(~ paste("n =", n), scales = "free_x") + theme_minimal(base_size = 15) +
+  labs(x = expression("Estimate of E[Y(1)]  (truth = 210)"), y = NULL)
+```
+
+- Every estimator is centered too low. Misspecified parametric AIPW is way off. How does the bias relate to variance as $n$ grows?
+
+## Bias relative to the standard error
+
+```{r, echo=F, fig.align="center", fig.width=11, fig.height=5}
+ggplot(sim_sum, aes(x = n, y = abs(bias_over_sd), colour = estimator)) + geom_line(linewidth = 1.2) + geom_point(size = 2.5) +
+  scale_x_log10(breaks = c(250, 500, 1000, 2000, 4000)) +
+  scale_colour_manual(NULL, values = c("grey50", "black", uw_red, "darkorange", "purple", "darkgreen", uw_blue)) +
+  theme_minimal(base_size = 15) + labs(x = "n (log scale)", y = "|bias| / true standard error")
+```
+
+- For the forest **plug-in** and **IPW**, the bias shrinks more slowly than the SE, so the ratio grows with $n$. The cross-fit **AIPW** ratio is smaller and grows much more slowly, but it still grows.
+
+## Coverage
+
+- Nominal 95% intervals. "Oracle" coverage uses the true Monte Carlo SE. "Actual" uses the influence-function SE.
+
+```{r, echo=F}
+sim_sum %>% transmute(estimator, n, cov = ifelse(is.na(coverage), sprintf("%.0f%%", 100 * oracle_coverage),
+                                                  sprintf("%.0f%% (%.0f%%)", 100 * oracle_coverage, 100 * coverage))) %>%
+  pivot_wider(names_from = n, values_from = cov, names_prefix = "n = ") %>%
+  kable(col.names = c("Estimator (oracle coverage, with actual coverage in parentheses)", paste("n =", c(250, 500, 1000, 2000, 4000))))
+```
+
+## Measuring the rates
+
+- We know the true $\mu_1$ and $\pi$, so we can track each piece of the error directly (cross-fit forests).
+
+```{r}
+rates_of <- function(sims, estimator_name) sims %>% filter(estimator == estimator_name) %>% group_by(n) %>%
+  summarize(`||mu_hat - mu||` = mean(rmse_mu), `||pi_hat - pi||` = mean(rmse_pi),
+            `Plug-in bias` = abs(mean(plugin_bias)), `Remainder R2` = abs(mean(remainder)),
+            `AIPW bias` = abs(mean(est) - 210), `AIPW SE` = sd(est)) # true SE: SD across replications
+slopes_of <- function(rates) map_dbl(rates[-1], ~ -coef(lm(log(.x) ~ log(rates$n)))[2])
+rates <- rates_of(sims, "AIPW, forest, cross-fit")
+round(slopes_of(rates), 2) # each error shrinks like n^(-slope)
+```
+
+```{r, echo=F, fig.align="center", fig.width=10, fig.height=3.4}
+rates %>% pivot_longer(-n) %>% filter(!name %in% c("||mu_hat - mu||", "||pi_hat - pi||")) %>%
+  ggplot(aes(x = n, y = value, colour = name)) + geom_line(linewidth = 1.2) + geom_point(size = 2.5) +
+  scale_x_log10(breaks = c(250, 500, 1000, 2000, 4000)) + scale_y_log10() +
+  scale_colour_manual(NULL, values = c(uw_blue, "black", uw_red, "darkorange")) + theme_minimal(base_size = 15) +
+  labs(x = "n (log scale)", y = "Error (log scale)")
+```
+
+## What the simulation shows
+
+::: {.incremental}
+
+- **Naive ML fails** - the forest plug-in's bias shrinks like about $n^{-0.4}$. Coverage collapses for large $n$.
+- Kang and Schafer's point holds as well: AIPW with two **misspecified** parametric models is the worst estimator here.
+- **Orthogonalizing helps but not completely.**
+  - The forests are **slow** in this design: $\|\hat{\mu}_1 - \mu_1\|$ shrinks like about $n^{-0.29}$ and $\|\hat{\pi} - \pi\|$ like about $n^{-0.22}$.
+  - Their product is right at the $n^{-1/2}$ boundary, so the remainder keeps pace with the SE rather than vanishing relative to it. Coverage drifts down from about 72% to 64%.
+- This is the rate condition mattering! Orthogonality **lowers the bar** from $n^{-1/2}$ for one nuisance to $n^{-1/2}$ for the product - but doesn't get rid of it.
+  - The Kang-Schafer covariates are deliberately nasty transformations!
+
+:::
+
+
+## LaLonde {.title-slide}
+
+## The data
+
+- Same data as Week 3: 185 NSW trainees and 2,490 PSID comparison men. We'll use the ten covariates of @dehejia1999causal and @imbens2025comparing (Week 3's eight, plus indicators for zero earnings in 1974 and 1975).
+
+```{r}
+data(lalonde.psid); data(lalonde.exp)
+covs <- c("age", "education", "black", "hispanic", "married", "nodegree", "re74", "re75", "u74", "u75")
+lalonde <- lalonde.psid %>% mutate(u74 = as.numeric(re74 == 0), u75 = as.numeric(re75 == 0))
+X <- as.matrix(lalonde[, covs]); D <- lalonde$treat; Y <- lalonde$re78
+exp_att <- lm_robust(re78 ~ treat, data = lalonde.exp, se_type = "HC2")
+coef(summary(exp_att))["treat", c("Estimate", "Std. Error")]
+```
+
+- The target is the **ATT**, so we need $\mu_0(x) = \mathbb{E}[Y \mid X = x, D = 0]$ and $\pi(x)$.
+  - $\hat{\mu}_0$ is fit on the controls only, so its predictions for the **treated** are always out-of-sample. Double-dipping happens through the **control residuals** and $\hat{\pi}$.
+
+## Nuisance models: forests
+
+```{r}
+clip <- function(p, eps = 0.01) pmin(pmax(p, eps), 1 - eps)
+make_folds <- function(D, K = 5) { # K folds, each with the same share of treated units
+  folds <- integer(length(D))
+  for (d in 0:1) folds[D == d] <- sample(rep(1:K, length.out = sum(D == d)))
+  folds
+}
+rf_nuis <- function(X, D, Y, train, test, honesty = TRUE) { # grf defaults: 2,000 honest trees
+  f_mu0 <- regression_forest(X[train & D == 0, ], Y[train & D == 0], honesty = honesty, seed = 818)
+  f_pi  <- regression_forest(X[train, ], D[train], honesty = honesty, seed = 818)
+  list(mu0 = predict(f_mu0, X[test, ])$predictions, pi = predict(f_pi, X[test, ])$predictions)
+}
+cross_fit <- function(nuis, X, D, Y, folds) { # out-of-fold predictions for every unit
+  mu0 <- pi <- numeric(length(D))
+  for (k in unique(folds)) {
+    fk <- nuis(X, D, Y, folds != k, folds == k)
+    mu0[folds == k] <- fk$mu0; pi[folds == k] <- fk$pi
+  }
+  list(mu0 = mu0, pi = clip(pi))
+}
+```
+
+## The estimators
+
+```{r}
+att_plugin <- function(Y, D, mu0) mean(Y[D == 1] - mu0[D == 1])
+att_ipw <- function(Y, D, pi) mean(Y[D == 1]) - weighted.mean(Y[D == 0], (pi / (1 - pi))[D == 0])
+att_aipw <- function(Y, D, mu0, pi) {
+  odds <- pi / (1 - pi)
+  est <- (sum(D * (Y - mu0)) - sum((1 - D) * odds * (Y - mu0))) / sum(D)
+  phi <- (D * (Y - mu0) - (1 - D) * odds * (Y - mu0) - D * est) / mean(D) # influence function
+  c(estimate = est, se = sqrt(mean(phi^2) / length(Y)))
+}
+```
+
+- Fit the forests two ways: cross-fit, and on the full sample with in-sample predictions.
+
+```{r rf-lalonde, cache=T, cache.extra=rlang::hash(list(X, D, Y, deparse(rf_nuis), deparse(cross_fit)))}
+set.seed(53703)
+folds <- make_folds(D)
+rf_cf <- cross_fit(rf_nuis, X, D, Y, folds)
+all <- rep(TRUE, length(D))
+rf_in <- rf_nuis(X, D, Y, all, all)
+rf_in$pi <- clip(rf_in$pi)
+```
+
+## Plugging in the forests
+
+```{r}
+c(plug_in = att_plugin(Y, D, rf_cf$mu0), ipw = att_ipw(Y, D, rf_cf$pi))
+```
+
+::: {.incremental}
+
+- The forest **plug-in** lands about where Week 3's OLS regression did (\$752), well below the benchmark.
+- Forest-based **IPW** is negative. With so many PSID controls far from the treated, the weights do a lot of work:
+
+```{r}
+odds <- (rf_cf$pi / (1 - rf_cf$pi))[D == 0]
+c(max_odds = max(odds), effective_n_controls = sum(odds)^2 / sum(odds^2))
+```
+
+  - The 2,490 controls are worth about 50 observations.
+
+:::
+
+## Double-dipping in practice
+
+```{r, echo=F, fig.align="center", fig.width=11, fig.height=4.6}
+resid_df <- tibble(in_sample = (Y - rf_in$mu0)[D == 0], cross_fit = (Y - rf_cf$mu0)[D == 0])
+p1 <- ggplot(resid_df, aes(x = cross_fit, y = in_sample)) + geom_point(alpha = .3) +
+  geom_abline(lty = 2, colour = uw_red) + theme_minimal(base_size = 14) +
+  labs(x = "Out-of-fold residual", y = "In-sample residual", title = "Control residuals, Y - mu0(X)")
+p2 <- tibble(`In-sample` = rf_in$pi[D == 1], `Cross-fit` = rf_cf$pi[D == 1]) %>% pivot_longer(everything()) %>%
+  ggplot(aes(x = value, fill = name)) + geom_histogram(bins = 30, position = "identity", alpha = .5) +
+  scale_fill_manual(NULL, values = c(uw_blue, uw_red)) + theme_minimal(base_size = 14) +
+  theme(legend.position = "bottom") + labs(x = "Estimated propensity score", y = "Count", title = "Treated units")
+p1 + p2
+```
+
+```{r}
+c(sd_resid_in_sample = sd(resid_df$in_sample), sd_resid_cross_fit = sd(resid_df$cross_fit))
+```
+
+- In-sample, the forest has partly fit the controls' own earnings, shrinking the residuals the correction term needs.
+
+## AIPW: in-sample vs. cross-fit
+
+```{r}
+rbind(in_sample = att_aipw(Y, D, rf_in$mu0, rf_in$pi),
+      cross_fit = att_aipw(Y, D, rf_cf$mu0, rf_cf$pi))
+```
+
+::: {.incremental}
+
+- The cross-fit AIPW estimate is close to the experimental benchmark of \$1,794.
+  - Its standard error is close to the experiment's (about \$670) despite the terrible overlap.
+- The in-sample version sits between the plug-in and the cross-fit estimate: the overfit residuals switch off part of the correction.
+- This is **one** random split, and the benchmark is itself an estimate with a standard error of about \$670. Don't read too much into the closeness of any single number.
+
+:::
+
+## A different learner: the lasso
+
+- Same estimator, with lasso nuisances: a linear lasso for $\mu_0$ and a logistic lasso for $\pi$, on all main effects, squares and pairwise interactions. $\lambda$ by 10-fold CV within each training set.
+
+```{r}
+X_lasso <- model.matrix(~ (age + education + black + hispanic + married + nodegree + re74 + re75 + u74 + u75)^2 +
+                          I(age^2) + I(education^2) + I(re74^2) + I(re75^2), data = lalonde)[, -1]
+X_lasso <- X_lasso[, apply(X_lasso, 2, sd) > 0] # drop all-zero columns, e.g. black x hispanic
+lasso_nuis <- function(X, D, Y, train, test) {
+  f_mu0 <- cv.glmnet(X[train & D == 0, ], Y[train & D == 0])
+  f_pi  <- cv.glmnet(X[train, ], D[train], family = "binomial")
+  list(mu0 = as.vector(predict(f_mu0, X[test, ], s = "lambda.min")),
+       pi  = as.vector(predict(f_pi, X[test, ], s = "lambda.min", type = "response")))
+}
+```
+
+```{r lasso-lalonde, cache=T, warning=F, cache.extra=rlang::hash(list(X_lasso, D, Y, folds, deparse(lasso_nuis)))}
+set.seed(53703)
+lasso_cf <- cross_fit(lasso_nuis, X_lasso, D, Y, folds) # same folds as the forests
+c(plug_in = att_plugin(Y, D, lasso_cf$mu0), ipw = att_ipw(Y, D, lasso_cf$pi), att_aipw(Y, D, lasso_cf$mu0, lasso_cf$pi))
+```
+
+::: {.incremental}
+
+- The plug-in and IPW estimates move a lot when we swap forests for the lasso: they inherit each learner's particular bias.
+- The lasso AIPW estimate, `r round(att_aipw(Y, D, lasso_cf$mu0, lasso_cf$pi)[["estimate"]])` (SE `r round(att_aipw(Y, D, lasso_cf$mu0, lasso_cf$pi)[["se"]])`), is further from the benchmark than the forest one and much noisier, though its interval still covers \$1,794.
+
+:::
+
+## Why is the lasso version so noisy?
+
+- Look at the odds the logistic lasso assigns to the controls, and at how concentrated the correction term is
+
+```{r}
+odds_l <- (lasso_cf$pi / (1 - lasso_cf$pi))[D == 0]
+contrib <- odds_l * (Y - lasso_cf$mu0)[D == 0] # each control's piece of the correction
+c(max_odds = max(odds_l), effective_n_controls = sum(odds_l)^2 / sum(odds_l^2),
+  share_top5 = sum(contrib[order(-abs(contrib))][1:5]) / sum(contrib)) # 5 largest pieces
+```
+
+- The forest's largest odds were about 14 and its controls were worth about 50 observations. With the lasso, a handful of controls with enormous odds carry most of the correction.
+- The product bound had a $1/\epsilon$ in it: when $\hat{\pi}$ gets close to 1 for some controls, small errors in $\hat{\mu}_0$ for those few units are magnified. **Overlap** matters for orthogonal estimators too.
+
+## Many splits
+
+- The estimate depends on which units land in which fold. Repeat with 50 random splits for each learner [@chernozhukov2018dml].
+
+```{r splits-lalonde, cache=T, warning=F, cache.extra=rlang::hash(list(X, X_lasso, D, Y, deparse(rf_nuis), deparse(lasso_nuis), deparse(cross_fit)))}
+set.seed(53703)
+splits <- map_dfr(1:50, function(s) {
+  folds_s <- make_folds(D)
+  rf_s <- cross_fit(rf_nuis, X, D, Y, folds_s)
+  lasso_s <- cross_fit(lasso_nuis, X_lasso, D, Y, folds_s)
+  bind_rows(tibble(learner = "Random forest", split = s, !!!att_aipw(Y, D, rf_s$mu0, rf_s$pi)),
+            tibble(learner = "Lasso", split = s, !!!att_aipw(Y, D, lasso_s$mu0, lasso_s$pi)))
+})
+```
+
+- Combine with the median, and inflate the SE for the split-to-split variation
+
+```{r}
+split_summary <- splits %>% group_by(learner) %>%
+  summarize(median_est = median(estimate), min_est = min(estimate), max_est = max(estimate),
+            se = sqrt(median(se^2 + (estimate - median(estimate))^2)))
+split_summary
+```
+
+## Many splits
+
+```{r, echo=F, fig.align="center", fig.width=10, fig.height=5}
+ggplot(splits, aes(x = estimate, fill = learner)) + geom_histogram(bins = 25, alpha = .6, position = "identity") +
+  geom_vline(xintercept = coef(exp_att)["treat"], lty = 2, linewidth = 1) +
+  annotate("text", x = coef(exp_att)["treat"], y = Inf, label = "experimental\nbenchmark", vjust = 1.2, hjust = -0.05, size = 5) +
+  scale_fill_manual(NULL, values = c(uw_blue, uw_red)) + theme_minimal(base_size = 16) + theme(legend.position = "bottom") +
+  labs(x = "Cross-fit AIPW estimate of the ATT (dollars)", y = "Number of splits")
+```
+
+- Forest estimates range from \$`r format(round(split_summary$min_est[split_summary$learner == "Random forest"]), big.mark = ",")` to \$`r format(round(split_summary$max_est[split_summary$learner == "Random forest"]), big.mark = ",")` across splits; lasso estimates from \$`r format(round(split_summary$min_est[split_summary$learner == "Lasso"]), big.mark = ",")` to \$`r format(round(split_summary$max_est[split_summary$learner == "Lasso"]), big.mark = ",")`. Split-to-split variation is part of the uncertainty, and worth reporting.
+  - The lasso estimate is **very** sensitive to the split: which few high-odds controls land in which fold moves it by thousands of dollars.
+
+## Putting it together
+
+```{r, echo=F}
+week3 <- local({
+  ps <- fitted(glm(treat ~ age + education + black + hispanic + married + nodegree + re74 + re75, data = lalonde, family = binomial))
+  w <- ifelse(D == 1, 1, ps / (1 - ps))
+  ols <- lm_robust(re78 ~ treat + age + education + black + hispanic + married + nodegree + re74 + re75, data = lalonde, se_type = "HC2")
+  c(ols = unname(coef(ols)["treat"]), ols_se = unname(ols$std.error["treat"]),
+    iptw = mean(Y[D == 1]) - weighted.mean(Y[D == 0], w[D == 0]))
+})
+all_res <- tribble(
+  ~estimator, ~estimate, ~se,
+  "OLS regression (Week 3)", week3[["ols"]], week3[["ols_se"]],
+  "IPTW, logit (Week 3)", week3[["iptw"]], NA,
+  "Plug-in, forest", att_plugin(Y, D, rf_cf$mu0), NA,
+  "IPW, forest", att_ipw(Y, D, rf_cf$pi), NA,
+  "AIPW, forest, in-sample", att_aipw(Y, D, rf_in$mu0, rf_in$pi)[["estimate"]], att_aipw(Y, D, rf_in$mu0, rf_in$pi)[["se"]],
+  "Plug-in, lasso", att_plugin(Y, D, lasso_cf$mu0), NA,
+  "IPW, lasso", att_ipw(Y, D, lasso_cf$pi), NA,
+  "AIPW, lasso, cross-fit (median of 50)", split_summary$median_est[split_summary$learner == "Lasso"], split_summary$se[split_summary$learner == "Lasso"],
+  "AIPW, forest, cross-fit (median of 50)", split_summary$median_est[split_summary$learner == "Random forest"], split_summary$se[split_summary$learner == "Random forest"],
+  "Experiment", unname(coef(exp_att)["treat"]), unname(exp_att$std.error["treat"])) %>%
+  mutate(estimator = fct_inorder(estimator))
+```
+
+```{r, echo=F, fig.align="center", fig.width=11, fig.height=5.5, warning=F}
+ggplot(all_res, aes(y = fct_rev(estimator), x = estimate, colour = estimator == "Experiment")) +
+  geom_vline(xintercept = coef(exp_att)["treat"], lty = 2) + geom_vline(xintercept = 0, colour = "grey60") +
+  geom_errorbarh(aes(xmin = estimate - 1.96 * se, xmax = estimate + 1.96 * se), height = 0, linewidth = 1) +
+  geom_point(size = 3.5) + scale_colour_manual(values = c("black", uw_red), guide = "none") +
+  theme_minimal(base_size = 16) + labs(x = "Estimated ATT (dollars), with 95% CI where we have a valid SE", y = NULL)
+```
+
+## A different estimand: the variance-weighted effect
+
+- Residual-on-residual regression with cross-fit forests for $\ell(x) = \mathbb{E}[Y \mid X = x]$ and $\pi(x)$
+
+```{r plm-lalonde, cache=T, cache.extra=rlang::hash(list(X, D, Y, folds))}
+l_hat <- pi_hat <- numeric(length(D))
+for (k in unique(folds)) {
+  f_l <- regression_forest(X[folds != k, ], Y[folds != k], seed = 818)
+  f_pi <- regression_forest(X[folds != k, ], D[folds != k], seed = 818)
+  l_hat[folds == k] <- predict(f_l, X[folds == k, ])$predictions
+  pi_hat[folds == k] <- predict(f_pi, X[folds == k, ])$predictions
+}
+plm <- lm_robust(I(Y - l_hat) ~ 0 + I(D - pi_hat), se_type = "HC1")
+coef(summary(plm))[, c("Estimate", "Std. Error", "CI Lower", "CI Upper")]
+```
+
+::: {.incremental}
+
+- This is **not** an estimate of the ATT. It weights effects by $\pi(X)(1 - \pi(X))$, the conditional variance of treatment.
+  - Here that puts most weight on the few PSID men who look like trainees and the trainees who look like PSID men, not on the trainees as a whole.
+- The orthogonal score fixes the **nuisance** problem. It doesn't change **which** average this is (PS 813's regression-weighting problem).
+
+:::
+
+## A placebo test
+
+- LaLonde's own check [@imbens2025comparing]: use **1975 earnings** as the outcome. Training happened later, so the true effect is zero. Drop `re75` and `u75` from the covariates.
+
+```{r placebo-lalonde, cache=T, cache.extra=rlang::hash(list(lalonde, folds, deparse(rf_nuis), deparse(cross_fit)))}
+X_pl <- as.matrix(lalonde[, setdiff(covs, c("re75", "u75"))]); Y_pl <- lalonde$re75
+rf_pl <- cross_fit(rf_nuis, X_pl, D, Y_pl, folds)
+rbind(nonexperimental_aipw = att_aipw(Y_pl, D, rf_pl$mu0, rf_pl$pi),
+      experiment = coef(summary(lm_robust(re75 ~ treat, data = lalonde.exp)))["treat", 1:2])
+```
+
+::: {.incremental}
+
+- The cross-fit AIPW "effect" of training on **pre-training** earnings is about \$`r format(round(-att_aipw(Y_pl, D, rf_pl$mu0, rf_pl$pi)[["estimate"]]), big.mark = ",")` **lower**, many standard errors from zero. In the experiment it is near zero.
+  - The trainees differ from comparable-looking PSID men in ways the observed history doesn't capture.
+- @imbens2025comparing reach the same conclusion: with good overlap, modern estimators agree on the **statistical** estimand, but placebo tests reject ignorability for the LaLonde-PSID data.
+- Orthogonalization and cross-fitting solve an **estimation** problem. Whether $\mathbb{E}[\mu_0(X) \mid D = 1]$ is the right counterfactual is an **identification** question, and no learner answers it.
+
+:::
+
+## Summary
+
+::: {.incremental}
+
+- **Plug-in** estimators inherit the regularization bias of the learner. The bias shrinks too slowly relative to the standard error, so confidence intervals under-cover, and get worse as $n$ grows.
+- The **influence function** is the derivative of the target with respect to the distribution.
+  - Adding its sample average to the plug-in removes the plug-in's first-order bias: the **one-step / AIPW** estimator.
+  - It leaves a **second-order** remainder, a **product** of nuisance errors, so two slow learners can still give a $\sqrt{n}$-consistent, efficient estimate.
+- **Neyman orthogonality** is the same property stated for estimating equations; **DML** combines orthogonal scores with **cross-fitting**.
+  - Cross-fitting removes own-observation overfitting. It doesn't make learners converge faster.
+- None of this addresses **identification**: a well-estimated statistical estimand is not a credible causal effect if ignorability fails.
+
+:::
+
+## Next week
+
+::: {.incremental}
+
+- **Working with "big" datasets**
+
+- **Poster session**: Friday, December 4
+
+:::
+
+## References {.refs-slide}
+
+::: {#refs}
+:::
