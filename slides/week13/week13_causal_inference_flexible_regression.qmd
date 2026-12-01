@@ -71,7 +71,7 @@ uw_red <- "#c5050c"; uw_blue <- "#0479A8"
 
 - Can we use these methods to estimate **nuisance functions** when estimating a **causal** quantity?
   - ATE/ATT under **selection on observables**
-- **The problem**: "plugging in" a machine learning fit for $\hat{\mathbb{E}}[Y_i(1)) | X_i = x]$ gives estimators whose bias shrinks too slowly for valid confidence intervals.
+- **The problem**: "plugging in" a machine learning fit for $\hat{\mathbb{E}}[Y_i(1) | X_i = x]$ gives estimators whose bias shrinks too slowly for valid confidence intervals.
 - Solution: Understanding the ATE estimator by way of its **influence function**
   - We can find the first-order bias of a plug-in estimator.
   - The **AIPW** estimator falls out of the influence function for $\mathbb{E}[Y_i(1)]$
@@ -288,7 +288,6 @@ tibble(ratio = seq(0, 4, by = .01)) %>% mutate(cov = coverage(ratio)) %>%
   $$\text{IF}\big(p(x)\big) = \mathbf{1}(X = x) - p(x), \qquad \text{IF}\big(\mathbb{E}[Y \cdot \mathbf{1}(X = x)]\big) = Y \cdot \mathbf{1}(X = x) - \mathbb{E}[Y \cdot \mathbf{1}(X = x)]$$
 
   - where $p(x) = \Pr(X = x)$.
-- The answers generally hold for continuous $X$ too; you can verify them in the general case afterwards.
 
 :::
 
@@ -662,13 +661,13 @@ So $T_1 = o_p(n^{-1/2})$ as long as $\hat{\varphi}$ is **consistent**, at any ra
 
 ## Simulation {.title-slide}
 
-## A simulation where we know the truth
+## A tough problem for double robustness
 
 ::: {.incremental}
 
-- @kang2007demystifying designed a famously hard problem for doubly-robust estimators.
+- @kang2007demystifying designed a famously hard problem to "demystify" double robustness.
   - Latent $Z_i \sim \mathcal{N}(0, I_4)$. Outcome $Y_i(1) = 210 + 27.4 Z_{i1} + 13.7(Z_{i2} + Z_{i3} + Z_{i4}) + \epsilon_i$, $\ \epsilon_i \sim \mathcal{N}(0, 1)$.
-  - Treatment (originally: whether $Y$ is observed): $\text{logit}\,\pi = -Z_{i1} + 0.5Z_{i2} - 0.25Z_{i3} - 0.1Z_{i4}$.
+  - Treatment: $\text{logit}\,\pi = -Z_{i1} + 0.5Z_{i2} - 0.25Z_{i3} - 0.1Z_{i4}$.
   - The target is $\psi = \mathbb{E}[Y_i(1)] = 210$. The treated have lower $Z_1$, so $\mathbb{E}[Y_i \mid D_i = 1] \approx 200$.
 
 - The catch: we observe only nonlinear transformations of $Z$
@@ -725,7 +724,7 @@ est_labels <- c(ols_plugin = "Plug-in, OLS", param_aipw = "AIPW, OLS + logit", r
 sims <- sims %>% mutate(estimator = factor(est_labels[estimator], levels = est_labels))
 sim_sum <- sims %>% group_by(estimator, n) %>%
   summarize(bias = mean(est) - 210, sd = sd(est), bias_over_sd = bias / sd,
-            oracle_coverage = mean(abs(est - 210) < 1.96 * sd), coverage = mean(abs(est - 210) < 1.96 * se),
+            coverage = mean(abs(est - 210) < 1.96 * se),
             .groups = "drop")
 ```
 
@@ -739,7 +738,7 @@ sims %>% filter(n %in% c(500, 4000)) %>%
   labs(x = expression("Estimate of E[Y(1)]  (truth = 210)"), y = NULL)
 ```
 
-- Every estimator is centered too low. Misspecified parametric AIPW is way off. How does the bias relate to variance as $n$ grows?
+- Every estimator is off. Misspecified parametric AIPW is way off. How does the bias relate to variance as $n$ grows?
 
 ## Bias relative to the standard error
 
@@ -750,17 +749,16 @@ ggplot(sim_sum, aes(x = n, y = abs(bias_over_sd), colour = estimator)) + geom_li
   theme_minimal(base_size = 15) + labs(x = "n (log scale)", y = "|bias| / true standard error")
 ```
 
-- For the forest **plug-in** and **IPW**, the bias shrinks more slowly than the SE, so the ratio grows with $n$. The cross-fit **AIPW** ratio is smaller and grows much more slowly, but it still grows.
+- For the forest **plug-in** and **IPW**, the bias shrinks more slowly than the SE, so the ratio grows with $n$. The cross-fit **AIPW** ratio is smaller and grows much more slowly.
 
 ## Coverage
 
-- Nominal 95% intervals. "Oracle" coverage uses the true Monte Carlo SE. "Actual" uses the influence-function SE.
+- Coverage of nominal 95% intervals using the influence-function SE (AIPW estimators).
 
 ```{r, echo=F}
-sim_sum %>% transmute(estimator, n, cov = ifelse(is.na(coverage), sprintf("%.0f%%", 100 * oracle_coverage),
-                                                  sprintf("%.0f%% (%.0f%%)", 100 * oracle_coverage, 100 * coverage))) %>%
+sim_sum %>% filter(!is.na(coverage)) %>% transmute(estimator, n, cov = sprintf("%.0f%%", 100 * coverage)) %>%
   pivot_wider(names_from = n, values_from = cov, names_prefix = "n = ") %>%
-  kable(col.names = c("Estimator (oracle coverage, with actual coverage in parentheses)", paste("n =", c(250, 500, 1000, 2000, 4000))))
+  kable(col.names = c("Estimator", paste("n =", c(250, 500, 1000, 2000, 4000))))
 ```
 
 ## Measuring the rates
@@ -789,12 +787,13 @@ rates %>% pivot_longer(-n) %>% filter(!name %in% c("||mu_hat - mu||", "||pi_hat 
 
 ::: {.incremental}
 
-- **Naive ML fails** - the forest plug-in's bias shrinks like about $n^{-0.4}$. Coverage collapses for large $n$.
+- **Naive ML fails** 
 - Kang and Schafer's point holds as well: AIPW with two **misspecified** parametric models is the worst estimator here.
 - **Orthogonalizing helps but not completely.**
   - The forests are **slow** in this design: $\|\hat{\mu}_1 - \mu_1\|$ shrinks like about $n^{-0.29}$ and $\|\hat{\pi} - \pi\|$ like about $n^{-0.22}$.
   - Their product is right at the $n^{-1/2}$ boundary, so the remainder keeps pace with the SE rather than vanishing relative to it. Coverage drifts down from about 72% to 64%.
-- This is the rate condition mattering! Orthogonality **lowers the bar** from $n^{-1/2}$ for one nuisance to $n^{-1/2}$ for the product - but doesn't get rid of it.
+- The rate condition matters!
+  - Orthogonality **lowers the bar** from $n^{-1/2}$ for one nuisance to $n^{-1/2}$ for the product.
   - The Kang-Schafer covariates are deliberately nasty transformations!
 
 :::
@@ -804,7 +803,7 @@ rates %>% pivot_longer(-n) %>% filter(!name %in% c("||mu_hat - mu||", "||pi_hat 
 
 ## The data
 
-- Same data as Week 3: 185 NSW trainees and 2,490 PSID comparison men. We'll use the ten covariates of @dehejia1999causal and @imbens2025comparing (Week 3's eight, plus indicators for zero earnings in 1974 and 1975).
+- 185 NSW trainees and 2,490 PSID comparison men. We'll use the ten covariates of @dehejia1999causal and @imbens2025comparing: age, years of education, Black, Hispanic, married, no high school degree, earnings in 1974 and 1975, and indicators for zero earnings in 1974 and 1975.
 
 ```{r}
 data(lalonde.psid); data(lalonde.exp)
@@ -816,7 +815,6 @@ coef(summary(exp_att))["treat", c("Estimate", "Std. Error")]
 ```
 
 - The target is the **ATT**, so we need $\mu_0(x) = \mathbb{E}[Y \mid X = x, D = 0]$ and $\pi(x)$.
-  - $\hat{\mu}_0$ is fit on the controls only, so its predictions for the **treated** are always out-of-sample. Double-dipping happens through the **control residuals** and $\hat{\pi}$.
 
 ## Nuisance models: forests
 
@@ -874,8 +872,8 @@ c(plug_in = att_plugin(Y, D, rf_cf$mu0), ipw = att_ipw(Y, D, rf_cf$pi))
 
 ::: {.incremental}
 
-- The forest **plug-in** lands about where Week 3's OLS regression did (\$752), well below the benchmark.
-- Forest-based **IPW** is negative. With so many PSID controls far from the treated, the weights do a lot of work:
+- The forest **plug-in** lands at the regression (\$752),
+- Forest-based **IPW** is negative - super high variance!
 
 ```{r}
 odds <- (rf_cf$pi / (1 - rf_cf$pi))[D == 0]
@@ -886,7 +884,7 @@ c(max_odds = max(odds), effective_n_controls = sum(odds)^2 / sum(odds^2))
 
 :::
 
-## Double-dipping in practice
+## Overfitting in practice
 
 ```{r, echo=F, fig.align="center", fig.width=11, fig.height=4.6}
 resid_df <- tibble(in_sample = (Y - rf_in$mu0)[D == 0], cross_fit = (Y - rf_cf$mu0)[D == 0])
@@ -915,10 +913,9 @@ rbind(in_sample = att_aipw(Y, D, rf_in$mu0, rf_in$pi),
 
 ::: {.incremental}
 
-- The cross-fit AIPW estimate is close to the experimental benchmark of \$1,794.
-  - Its standard error is close to the experiment's (about \$670) despite the terrible overlap.
+- The cross-fit AIPW estimate is closer to the experimental benchmark of \$1,794.
+  - Its standard error is close to the experiment's (about \$670) despite bad overlap!
 - The in-sample version sits between the plug-in and the cross-fit estimate: the overfit residuals switch off part of the correction.
-- This is **one** random split, and the benchmark is itself an estimate with a standard error of about \$670. Don't read too much into the closeness of any single number.
 
 :::
 
@@ -946,24 +943,9 @@ c(plug_in = att_plugin(Y, D, lasso_cf$mu0), ipw = att_ipw(Y, D, lasso_cf$pi), at
 
 ::: {.incremental}
 
-- The plug-in and IPW estimates move a lot when we swap forests for the lasso: they inherit each learner's particular bias.
 - The lasso AIPW estimate, `r round(att_aipw(Y, D, lasso_cf$mu0, lasso_cf$pi)[["estimate"]])` (SE `r round(att_aipw(Y, D, lasso_cf$mu0, lasso_cf$pi)[["se"]])`), is further from the benchmark than the forest one and much noisier, though its interval still covers \$1,794.
 
 :::
-
-## Why is the lasso version so noisy?
-
-- Look at the odds the logistic lasso assigns to the controls, and at how concentrated the correction term is
-
-```{r}
-odds_l <- (lasso_cf$pi / (1 - lasso_cf$pi))[D == 0]
-contrib <- odds_l * (Y - lasso_cf$mu0)[D == 0] # each control's piece of the correction
-c(max_odds = max(odds_l), effective_n_controls = sum(odds_l)^2 / sum(odds_l^2),
-  share_top5 = sum(contrib[order(-abs(contrib))][1:5]) / sum(contrib)) # 5 largest pieces
-```
-
-- The forest's largest odds were about 14 and its controls were worth about 50 observations. With the lasso, a handful of controls with enormous odds carry most of the correction.
-- The product bound had a $1/\epsilon$ in it: when $\hat{\pi}$ gets close to 1 for some controls, small errors in $\hat{\mu}_0$ for those few units are magnified. **Overlap** matters for orthogonal estimators too.
 
 ## Many splits
 
@@ -999,10 +981,10 @@ ggplot(splits, aes(x = estimate, fill = learner)) + geom_histogram(bins = 25, al
   labs(x = "Cross-fit AIPW estimate of the ATT (dollars)", y = "Number of splits")
 ```
 
-- Forest estimates range from \$`r format(round(split_summary$min_est[split_summary$learner == "Random forest"]), big.mark = ",")` to \$`r format(round(split_summary$max_est[split_summary$learner == "Random forest"]), big.mark = ",")` across splits; lasso estimates from \$`r format(round(split_summary$min_est[split_summary$learner == "Lasso"]), big.mark = ",")` to \$`r format(round(split_summary$max_est[split_summary$learner == "Lasso"]), big.mark = ",")`. Split-to-split variation is part of the uncertainty, and worth reporting.
+- Forest estimates range from \$`r format(round(split_summary$min_est[split_summary$learner == "Random forest"]), big.mark = ",")` to \$`r format(round(split_summary$max_est[split_summary$learner == "Random forest"]), big.mark = ",")` across splits; lasso estimates from \$`r format(round(split_summary$min_est[split_summary$learner == "Lasso"]), big.mark = ",")` to \$`r format(round(split_summary$max_est[split_summary$learner == "Lasso"]), big.mark = ",")`.
   - The lasso estimate is **very** sensitive to the split: which few high-odds controls land in which fold moves it by thousands of dollars.
 
-## Putting it together
+## Summary
 
 ```{r, echo=F}
 week3 <- local({
@@ -1054,14 +1036,13 @@ coef(summary(plm))[, c("Estimate", "Std. Error", "CI Lower", "CI Upper")]
 ::: {.incremental}
 
 - This is **not** an estimate of the ATT. It weights effects by $\pi(X)(1 - \pi(X))$, the conditional variance of treatment.
-  - Here that puts most weight on the few PSID men who look like trainees and the trainees who look like PSID men, not on the trainees as a whole.
-- The orthogonal score fixes the **nuisance** problem. It doesn't change **which** average this is (PS 813's regression-weighting problem).
+  - This is the "regression weighting problem"
 
 :::
 
 ## A placebo test
 
-- LaLonde's own check [@imbens2025comparing]: use **1975 earnings** as the outcome. Training happened later, so the true effect is zero. Drop `re75` and `u75` from the covariates.
+- LaLonde's checks the design by using pre-treatment **1975 earnings** as the outcome [@imbens2025comparing].
 
 ```{r placebo-lalonde, cache=T, cache.extra=rlang::hash(list(lalonde, folds, deparse(rf_nuis), deparse(cross_fit)))}
 X_pl <- as.matrix(lalonde[, setdiff(covs, c("re75", "u75"))]); Y_pl <- lalonde$re75
@@ -1072,10 +1053,10 @@ rbind(nonexperimental_aipw = att_aipw(Y_pl, D, rf_pl$mu0, rf_pl$pi),
 
 ::: {.incremental}
 
-- The cross-fit AIPW "effect" of training on **pre-training** earnings is about \$`r format(round(-att_aipw(Y_pl, D, rf_pl$mu0, rf_pl$pi)[["estimate"]]), big.mark = ",")` **lower**, many standard errors from zero. In the experiment it is near zero.
-  - The trainees differ from comparable-looking PSID men in ways the observed history doesn't capture.
-- @imbens2025comparing reach the same conclusion: with good overlap, modern estimators agree on the **statistical** estimand, but placebo tests reject ignorability for the LaLonde-PSID data.
-- Orthogonalization and cross-fitting solve an **estimation** problem. Whether $\mathbb{E}[\mu_0(X) \mid D = 1]$ is the right counterfactual is an **identification** question, and no learner answers it.
+- The cross-fit AIPW placebo test fails! \$`r format(round(-att_aipw(Y_pl, D, rf_pl$mu0, rf_pl$pi)[["estimate"]]), big.mark = ",")` **lower**, many standard errors from zero.
+  - Probably some unobserved confounding!
+- @imbens2025comparing conclude that with good overlap, modern estimators agree on the **statistical** estimand, but placebo tests reject ignorability for the LaLonde-PSID data.
+- Orthogonalization and cross-fitting solve an **estimation** problem. They don't solve the **identification** problem.
 
 :::
 
@@ -1083,13 +1064,17 @@ rbind(nonexperimental_aipw = att_aipw(Y_pl, D, rf_pl$mu0, rf_pl$pi),
 
 ::: {.incremental}
 
-- **Plug-in** estimators inherit the regularization bias of the learner. The bias shrinks too slowly relative to the standard error, so confidence intervals under-cover, and get worse as $n$ grows.
-- The **influence function** is the derivative of the target with respect to the distribution.
-  - Adding its sample average to the plug-in removes the plug-in's first-order bias: the **one-step / AIPW** estimator.
-  - It leaves a **second-order** remainder, a **product** of nuisance errors, so two slow learners can still give a $\sqrt{n}$-consistent, efficient estimate.
-- **Neyman orthogonality** is the same property stated for estimating equations; **DML** combines orthogonal scores with **cross-fitting**.
-  - Cross-fitting removes own-observation overfitting. It doesn't make learners converge faster.
-- None of this addresses **identification**: a well-estimated statistical estimand is not a credible causal effect if ignorability fails.
+- **Double machine learning** is just a residuals-on-residuals regression!
+  - Residualize outcome on the model predictions, residualize treatment on the model predictions, then regress one on the other
+  - Frisch-Waugh-Lovell!
+- The **reason** to do it is to address the asymptotic problem with flexible ML estimators
+  - The **bias** of these estimators shrinks at a rate slower than $n^{-1/2}$
+  - So asymptotically the **bias** drives most of the error: our confidence intervals under-cover.
+- **Neyman orthogonal** estimators somewhat solve this problem
+  - **Bias** of the ML models for outcome and treatment only need to shrink at rates that multiply to $n^{-1/2}$
+- **DML** also uses *cross-fitting* to address overfitting from ML models 
+  - Predict outcome/treatment using a model that wasn't fit to that outcome/treatment.
+- Just like the old political science **matching** discourse...DML **doesn't** solve selection-on-observables.
 
 :::
 
