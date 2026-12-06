@@ -82,4 +82,5 @@ Links become active as the materials for each week are posted.
 
 ### Week 14: Working with "Big" Datasets
 
-*To be posted*
+- [Week 14 Github Repository](https://github.com/astrezhnev/ps818/tree/main/slides/week14/)
+- [Week 14 `.html` slides](https://www.antonstrezhnev.com/ps818/slides/week14/week14_big_datasets.html)

@@ -35,3 +35,6 @@ Thumbs.db
 *.bcf
 
 **/*.quarto_ipynb
+
+# Week 14 NC voter files (~10 GB, symlinked from ps818-statistical-models; not committed)
+slides/week14/data/ncv*_Statewide.*
